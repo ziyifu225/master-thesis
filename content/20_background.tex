@@ -511,6 +511,84 @@ depends not only on Cloud Hypervisor's migration framework but also on the
 capabilities exposed by the vfio-user client libraries and device backends. 
 The following section examines the existing migration support in these components.
 
+\section{Existing vfio-user Migration Implementations}
+\label{sec:state:vfio-user-implementations}
+
+Migrating a vfio-user device requires more than the migration operations 
+defined by the protocol. The VMM's client library must provide access to 
+these operations, while the external backend must implement the corresponding 
+device-state handling. This section examines the migration support available 
+in rust-vmm/vfio and existing external device backends, focusing on their 
+implemented capabilities and remaining limitations.
+
+\subsection{Migration Support in rust-vmm/vfio-user}
+\label{sec:state:rust-vfio-user-migration}
+
+Cloud Hypervisor already supports vfio-user devices during normal VM 
+execution, but the library it uses to communicate with these devices 
+does not provide the same level of support for migration. This 
+communication relies on the \texttt{vfio\_user} crate from the
+rust-vmm/vfio project, which the examined Cloud Hypervisor revision 
+uses in version 0.1.8~\cite{cloud-hypervisor-vfio-user-dependency}. 
+The library provides the operations needed to configure and access 
+external devices, including region access, DMA mapping, and interrupt 
+configuration. However, these operations do not allow Cloud Hypervisor 
+to control the backend's migration state or exchange the device-state 
+data required for restoration. The existing communication interface 
+therefore cannot yet support the preservation of external backend state 
+within Cloud Hypervisor's migration framework~\cite{rust-vfio-user-library}.
+
+A proposed draft patch extends this communication interface to address 
+the missing migration support. Rather than implementing device-specific 
+state handling within the library, it adds the ability to forward 
+migration operations to the external backend. The client can request 
+device-state transitions and exchange migration data, while the server 
+dispatches these requests through newly introduced \texttt{ServerBackend} 
+hooks. For instance, a state-transition request invokes \texttt{migration\_set\_state},
+allowing the backend to perform the transition according to its device model. 
+Similarly, the migration-data interfaces allow the backend to supply or receive 
+serialized state without requiring the library to interpret its contents. The 
+patch also provides capability queries and DMA dirty-logging operations for 
+migration strategies that need to track device writes~\cite{makarov2026vfio-migration}.
+
+By extending the existing communication path, the patch makes migration 
+operations accessible without changing how individual device models 
+represent their state. However, this does not determine how these operations 
+participate in the overall VM migration process. Cloud Hypervisor must 
+still coordinate backend state transitions with VM execution and incorporate 
+the serialized backend state into the migration stream. This requires 
+integrating the new client operations into the \texttt{VfioUserPciDevice} 
+migration lifecycle, which the proposal identifies as follow-up work
+~\cite{makarov2026vfio-migration}. Moreover, the library interfaces can 
+only support devices whose backends implement the corresponding migration 
+behavior. The proposed changes therefore address the missing communication 
+mechanisms, while complete migration support also depends on VMM integration 
+and the ability of individual backends to preserve and restore their device state.
+
+\subsection{Migration Support in External Device Backends}
+\label{sec:state:vfio-user-backend-migration}
+
+External device backends can implement the vfio-user protocol independently 
+of the Rust library used by Cloud Hypervisor. One such implementation is 
+libvfio-user, a C library providing server-side functionality for 
+vfio-user devices. It already supports the migration-v2 interface through 
+callbacks for device-state transitions and migration-data transfer, 
+together with DMA dirty-logging facilities. These interfaces allow device 
+backends to provide the state preservation and restoration operations 
+required for migration~\cite{libvfio-user-callbacks,libvfio-user-migration}.
+
+The Storage Performance Development Kit (SPDK) provides an example of a 
+vfio-user device backend using libvfio-user to expose a virtual NVMe 
+PCI controller. The examined mainline implementation supports normal device
+operation but does not register device-migration callbacks
+~\cite{spdk-vfio-user-backend}.
+A separate, non-mainline code change adds migration-v2 support to the
+SPDK NVMe backend, enabling device-state preservation and restoration
+through libvfio-user's migration interfaces~\cite{komatsu2026spdk-migration}. 
+This experimental implementation provides a reference backend for testing 
+vfio-user device migration, while complete end-to-end migration support 
+remains subject to integration and validation.
+
 \cleardoublepage
 
 %%% Local Variables:

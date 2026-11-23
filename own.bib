@@ -81,6 +81,59 @@
     url = {https://kartikgopalan.github.io/publications/hines09postcopy_osr.pdf}
 }
 
+@ONLINE{rust-vfio-user-library,
+    author = {{rust-vmm Developers}},
+    title = {{vfio\_user}: Client and Server Implementations},
+    version = {0.1.8},
+    note = {Source file vfio-user/src/lib.rs, revision 7307c5617b6d},
+    url = {https://github.com/rust-vmm/vfio/blob/7307c5617b6d/vfio-user/src/lib.rs},
+    urldate = {2026-11-23}
+}
+
+@ONLINE{cloud-hypervisor-vfio-user-dependency,
+    author = {{Cloud Hypervisor Project}},
+    title = {Dependency Lockfile},
+    note = {Cargo.lock at revision c0eda579d28b; vfio\_user version 0.1.8},
+    url = {https://github.com/cloud-hypervisor/cloud-hypervisor/blob/c0eda579d28b/Cargo.lock},
+    urldate = {2026-11-23}
+}
+
+@MISC{makarov2026vfio-migration,
+    author = {Makarov, Max},
+    title = {{vfio-user: implement migration v2 (device-feature + DMA logging)}},
+    date = {2026-06-03},
+    howpublished = {rust-vmm/vfio pull request 156},
+    note = {Open draft; examined revision 5d3da4d0fba6},
+    url = {https://github.com/rust-vmm/vfio/pull/156},
+    urldate = {2026-11-20}
+}
+
+@ONLINE{libvfio-user-callbacks,
+    author = {{libvfio-user Developers}},
+    title = {Server-Side Device and Migration Callback Interfaces},
+    note = {Source file include/libvfio-user.h, revision 827699874352},
+    url = {https://github.com/nutanix/libvfio-user/blob/827699874352/include/libvfio-user.h},
+    urldate = {2026-11-20}
+}
+
+@ONLINE{spdk-vfio-user-backend,
+    author = {{SPDK Project}},
+    title = {{NVMe} over vfio-user Transport},
+    note = {Mainline source file lib/nvmf/vfio\_user.c, revision d33e54e1d963},
+    url = {https://github.com/spdk/spdk/blob/d33e54e1d963/lib/nvmf/vfio_user.c},
+    urldate = {2026-11-20}
+}
+
+@MISC{komatsu2026spdk-migration,
+    author = {Komatsu, Hugo},
+    title = {{nvmf/vfio\_user: add vfio-user live migration (v2) support}},
+    date = {2026-09-02},
+    howpublished = {SPDK work-in-progress commit},
+    note = {Commit ef52ff8675a0},
+    url = {https://github.com/spdk/spdk/commit/ef52ff8675a00b9039fc211ba4c67b1d6fd7c4ac},
+    urldate = {2026-11-20}
+}
+
 @MISC{komatsu2026vfio-user-migration,
     author = {Komatsu, Hugo},
     title = {{[PATCH v2 0/8] vfio-user: live migration support}},
