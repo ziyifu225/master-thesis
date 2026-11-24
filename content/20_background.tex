@@ -589,6 +589,92 @@ This experimental implementation provides a reference backend for testing
 vfio-user device migration, while complete end-to-end migration support 
 remains subject to integration and validation.
 
+\section{Physical USB Passthrough with vfio-user}
+\label{sec:state:usb-passthrough}
+
+While vfio-user provides common mechanisms for device migration, the 
+state that must be preserved depends on the device model. In USB 
+passthrough, a virtual USB host controller manages guest requests to 
+physical devices connected to the host. Migrating this controller requires 
+preserving its execution state, including ongoing USB operations, and 
+maintaining access to the physical devices. This section examines the 
+migration-relevant state of USB host controllers, followed by the physical 
+USB passthrough implementation in usbvfiod and its migration capabilities.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{images/usbvfiod-architecture.pdf}
+    \caption[Architecture of physical USB passthrough using usbvfiod]{Physical USB passthrough architecture with Cloud Hypervisor and usbvfiod.}
+    \label{fig:usbvfiod-architecture}
+\end{figure}
+
+\subsection{USB Host Controllers and Migration State}
+\label{sec:state:usb-controller-state}
+
+USB passthrough allows a guest to access physical USB devices through a 
+virtual USB host controller. In the architecture shown in Figure
+~\ref{fig:usbvfiod-architecture}, usbvfiod implements this controller as 
+a virtual xHCI device, while Cloud Hypervisor exposes its PCI interface to 
+the guest. Within the guest, USB device drivers submit requests through 
+the USB stack to the xHCI driver. The xHCI driver prepares the corresponding 
+transfer structures in guest memory and communicates with the virtual 
+controller through its PCI register interface. The controller accesses these 
+structures through DMA, processes USB requests, and reports transfer 
+completions to the guest through interrupts~\cite{linux-usb-host-api,intel2019xhci}.
+
+During this process, the virtual xHCI controller maintains state describing 
+its configuration and ongoing USB operations. This includes controller 
+registers, port status, device and endpoint state, and the progress of 
+command and transfer processing~\cite{intel2019xhci}. While guest memory 
+contains the transfer structures and data buffers, the controller maintains 
+its own execution state to track which requests it has processed and which 
+operations remain pending. Migration must preserve this state consistently 
+with the guest-memory contents so that the restored controller can continue 
+USB operations without losing or repeating requests.
+
+\subsection{Physical USB Passthrough in usbvfiod}
+\label{sec:state:usbvfiod}
+
+usbvfiod is a Rust-based project developed to provide physical USB device 
+passthrough for Cloud Hypervisor VMs. Since Cloud Hypervisor does not provide 
+an internal USB host controller model, usbvfiod implements a virtual xHCI 
+controller as an external vfio-user device backend. This allows the guest to 
+access physical USB devices through its standard xHCI driver while keeping the 
+controller implementation outside the VMM. The project therefore provides a 
+concrete external device model for the USB migration scenario considered in 
+this thesis~\cite{usbvfiod}.
+
+The architecture in Figure~\ref{fig:usbvfiod-architecture} shows how usbvfiod connects the guest's 
+virtual USB controller to physical devices on the host. Cloud Hypervisor 
+exposes the controller's PCI interface and communicates with usbvfiod through 
+vfio-user. Within the backend, the virtual xHCI controller processes guest 
+requests using DMA mappings of guest memory. To execute these requests on 
+physical USB devices, usbvfiod uses the Linux userspace USB interface. When a 
+transfer completes, the backend updates the controller's execution state and 
+reports the completion to the guest through the virtual controller interface~\cite{usbvfiod}.
+
+The existing implementation already provides the main functionality required 
+for physical USB passthrough. It supports a virtual xHCI controller with USB 
+device access, including USB storage devices and devices using interrupt 
+endpoints. Physical devices can be attached when the backend starts or attached 
+and detached during execution through a separate hotplug interface. For each 
+attached device, usbvfiod maintains the host-side access and asynchronous 
+transfer handling needed to serve guest USB requests~\cite{usbvfiod}. These 
+capabilities establish the connection between the guest's virtual USB topology 
+and the physical devices on the host.
+
+However, the examined implementation does not yet provide complete 
+migration-state control or save/restore support for the virtual xHCI controller. 
+Its existing attachment mechanisms establish access to physical devices, but 
+they do not reconstruct the controller state maintained by a previous backend 
+instance. During migration, the destination must recover the controller's 
+configuration and processing state while also obtaining the host-side device 
+access needed to continue USB operations. Outstanding transfers require 
+coordination across this handover to prevent incomplete or repeated operations. 
+The existing passthrough functionality therefore provides the device 
+infrastructure, while preserving controller state and coordinating 
+physical-device access remain necessary for migration.
+
 \cleardoublepage
 
 %%% Local Variables:

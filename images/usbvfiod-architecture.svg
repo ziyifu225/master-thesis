@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480pt" height="164pt" viewBox="0 0 480 164">
+  <title>Architecture of physical USB passthrough using usbvfiod</title>
+  <desc>Guest USB and xHCI drivers access a PCI frontend in Cloud Hypervisor. The frontend communicates with the virtual xHCI controller in usbvfiod over vfio-user. The controller accesses guest memory through DMA and physical USB devices through host-side physical device access.</desc>
+  <defs>
+    <marker id="arrow-end" markerWidth="5" markerHeight="5" refX="5" refY="2.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L5 2.5 L0 5 Z" fill="#333333"/></marker>
+    <marker id="arrow-start" markerWidth="5" markerHeight="5" refX="0" refY="2.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M5 0 L0 2.5 L5 5 Z" fill="#333333"/></marker>
+  </defs>
+  <rect width="480" height="164" fill="white"/>
+  <g font-family="sans-serif" font-size="8.5" fill="#171717" text-anchor="middle" stroke-linejoin="round">
+    <g id="guest-vm">
+      <rect x="4" y="5" width="100" height="154" rx="5" fill="#f7f7f7" stroke="#555555" stroke-width="0.8"/>
+      <text x="54" y="21" font-size="10" font-weight="600">Guest VM</text>
+      <g id="usb-driver">
+        <rect x="16" y="32" width="76" height="32" rx="5" fill="white" stroke="#555555" stroke-width="0.75"/>
+        <text x="54" y="45">USB Driver</text>
+        <text x="54" y="56">(USB Stack)</text>
+      </g>
+      <g id="xhci-driver">
+        <rect x="16" y="78" width="76" height="24" rx="5" fill="white" stroke="#555555" stroke-width="0.75"/>
+        <text x="54" y="93">xHCI Driver</text>
+      </g>
+      <g id="guest-memory">
+        <rect x="16" y="119" width="76" height="31" rx="5" fill="#eaf3fa" stroke="#555555" stroke-width="0.75"/>
+        <text x="54" y="132">Guest Memory</text>
+        <text x="54" y="143">(USB I/O Data)</text>
+      </g>
+    </g>
+    <g id="cloud-hypervisor">
+      <rect x="143" y="5" width="100" height="154" rx="5" fill="#f7f7f7" stroke="#555555" stroke-width="0.8"/>
+      <text x="193" y="21" font-size="9.5" font-weight="600">Cloud Hypervisor</text>
+      <g id="pci-frontend">
+        <rect x="155" y="67" width="76" height="34" rx="5" fill="white" stroke="#555555" stroke-width="0.75"/>
+        <text x="193" y="81">PCI Frontend</text>
+        <text x="193" y="93">(xHCI)</text>
+      </g>
+    </g>
+    <g id="usbvfiod">
+      <rect x="279" y="5" width="127" height="154" rx="5" fill="#f7f7f7" stroke="#555555" stroke-width="0.8"/>
+      <text x="342.5" y="21" font-size="10" font-weight="600">usbvfiod</text>
+      <g id="virtual-xhci-controller">
+        <rect x="288" y="64" width="109" height="38" rx="5" fill="#d8eaf8" stroke="#555555" stroke-width="0.75"/>
+        <text x="342.5" y="80">Virtual xHCI Controller</text>
+        <text x="342.5" y="93">(Controller State)</text>
+      </g>
+      <g id="physical-device-access">
+        <rect x="288" y="123" width="109" height="27" rx="5" fill="#e6f1dc" stroke="#555555" stroke-width="0.75"/>
+        <text x="342.5" y="139.5">Physical Device Access</text>
+      </g>
+    </g>
+    <g id="physical-usb-device">
+      <rect x="420" y="120" width="56" height="33" rx="5" fill="white" stroke="#555555" stroke-width="0.8"/>
+      <text x="448" y="133">Physical</text>
+      <text x="448" y="145">USB Device</text>
+    </g>
+    <g id="usb-stack-to-xhci-driver">
+      <path d="M54 64 V78" fill="none" stroke="#333333" stroke-width="1" marker-start="url(#arrow-start)" marker-end="url(#arrow-end)"/>
+    </g>
+    <g id="pci-mmio-irq">
+      <path d="M92 90 H155" fill="none" stroke="#333333" stroke-width="1" marker-start="url(#arrow-start)" marker-end="url(#arrow-end)"/>
+      <text x="123.5" y="68">PCI</text>
+      <text x="123.5" y="79" font-size="8">(MMIO / IRQ)</text>
+    </g>
+    <g id="vfio-user-connection">
+      <path d="M231 84 H288" fill="none" stroke="#333333" stroke-width="1" marker-start="url(#arrow-start)" marker-end="url(#arrow-end)"/>
+      <text x="259.5" y="75">vfio-user</text>
+    </g>
+    <g id="dma-guest-memory-access">
+      <path d="M92 134.5 H283 V111 L297 102" fill="none" stroke="#333333" stroke-width="1" stroke-dasharray="3.5 2.5" marker-end="url(#arrow-end)"/>
+      <text x="193" y="128">DMA</text>
+    </g>
+    <g id="controller-to-physical-access">
+      <path d="M342.5 102 V123" fill="none" stroke="#333333" stroke-width="1" marker-start="url(#arrow-start)" marker-end="url(#arrow-end)"/>
+    </g>
+    <g id="physical-usb-io">
+      <path d="M397 136.5 H420" fill="none" stroke="#333333" stroke-width="1" marker-start="url(#arrow-start)" marker-end="url(#arrow-end)"/>
+    </g>
+  </g>
+</svg>
