@@ -675,6 +675,56 @@ The existing passthrough functionality therefore provides the device
 infrastructure, while preserving controller state and coordinating 
 physical-device access remain necessary for migration.
 
+\section{Summary and Limitations of Existing Approaches}
+\label{sec:state:limitations}
+
+The preceding sections have examined existing approaches to VM migration and 
+external device migration. Cloud Hypervisor provides the VM migration 
+infrastructure, vfio-user defines the mechanisms for communicating with 
+external devices, and backends such as usbvfiod implement the device models. 
+These components provide much of the functionality needed to migrate VMs with 
+external USB devices. However, they are not yet fully integrated into a 
+migration process that also preserves the state of the external device.
+
+At the VMM layer, Cloud Hypervisor already supports VM migration, including 
+state transfer for supported devices and same-host guest-memory reuse 
+through \texttt{memfds}. Its kernel VFIO implementation also shows how device 
+migration can be integrated into the VM migration lifecycle. The examined 
+vfio-user frontend, however, does not yet coordinate migration with the external 
+backend. Although Cloud Hypervisor can preserve its own device-related state, 
+the backend's execution state is not included in the migration process
+(Section~\ref{sec:state:cloud-hypervisor-device-migration}).
+
+The vfio-user protocol defines operations for controlling device migration 
+states and transferring migration data, but support for these operations varies 
+between implementations. The C library libvfio-user already provides server-side 
+migration interfaces, which an experimental modification to the SPDK NVMe 
+backend uses to save and restore device state. For the Rust library used by 
+Cloud Hypervisor, a draft extension to rust-vmm/vfio introduces migration 
+operations for both clients and servers (Section~\ref{sec:state:vfio-user-implementations}). 
+These implementations provide the necessary communication interfaces, but 
+Cloud Hypervisor must still integrate them into its migration lifecycle, and 
+each backend must implement its own device-specific state handling.
+
+For usbvfiod, this device-specific migration support has not yet been 
+implemented. The backend already provides a virtual xHCI controller, 
+physical-device attachment, and USB transfer handling, but the examined 
+version cannot save or restore the controller's execution state 
+(Section~\ref{sec:state:usbvfiod}). Adding this functionality would still 
+leave the problem of physical-device access, since USB transfers may already 
+have been submitted to the host when migration begins. The destination must 
+therefore regain access to the physical devices and handle outstanding transfers 
+consistently with the restored controller state.
+
+These limitations leave two related challenges. The first is 
+\emph{external device state migration}, which requires Cloud Hypervisor, the 
+vfio-user library, and the backend to coordinate device-state preservation 
+and restoration during VM migration. The second is \emph{physical USB device 
+handover}, where access to physical devices must be transferred or 
+re-established without leaving the restored controller in an inconsistent 
+state. Chapter~\ref{sec:design} addresses these challenges by defining the 
+requirements and presenting the proposed design.
+
 \cleardoublepage
 
 %%% Local Variables:
