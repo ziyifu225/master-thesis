@@ -1,6 +1,19 @@
 \chapter{Basics and state of the art}
 \label{sec:state}
 
+VM migration requires preserving the execution state of the guest and
+the devices it uses. When these devices are implemented outside the 
+VMM, several components must work together during migration. This chapter 
+introduces the concepts needed to understand their roles and examines how 
+existing systems support device migration.
+
+The discussion begins with the basics of virtualization, device models, 
+and VM migration, followed by VFIO and vfio-user. It then reviews the 
+migration support available in QEMU, Cloud Hypervisor, and relevant 
+libraries and external device backends. Finally, it covers USB virtualization 
+and physical USB passthrough before summarizing the capabilities and 
+limitations of existing approaches.
+
 % Hier werden zwei wesentliche Aufgaben erledigt:
 
 % 1. Der Leser muß alles beigebracht bekommen, was er zum Verständnis
