@@ -18,12 +18,369 @@
 % wohl mindestens 8 Seiten haben, mehr als 20 können ein Hinweis darauf
 % sein, daß das Abstraktionsniveau verfehlt wurde.
 
-\ldots design \ldots
+\section{Design Goals and System Architecture}
+\subsection{Requirements and Scope}
+\subsubsection{System Overview}
+\subsubsection{State Ownership and Responsibilities}
+
+\section{Migration Design in Cloud Hypervisor}
+\label{sec:design:cloud-hypervisor}
+
+Migrating a VM with an external vfio-user device requires Cloud
+Hypervisor to preserve backend execution state outside the VMM process
+and keep it consistent with DMA writes to guest RAM. Since existing
+vfio-user support captures only VMM-side PCI state, the design
+integrates backend state into the VM snapshot and coordinates snapshot
+capture with guest-memory handover so that consistency is achieved
+without the complexity of DMA dirty-page tracking. Building on this
+foundation, the section first establishes a full-copy baseline and then
+advances to same-host memory reuse via \texttt{memfds} as the target
+design, eliminating pause-time RAM copying while keeping the VMM layer
+straightforward for the subsequent USB backend design. Finally, it
+summarizes the common requirements both stages place on the external
+backend.
+
+\subsection{Integration of vfio-user Device Migration}
+\label{sec:design:vfio-user-migration}
+
+Migrating a vfio-user device requires Cloud Hypervisor to preserve
+device state across a process boundary. The \emph{vfio-user frontend}
+represents the device within the VMM and maintains its PCI configuration
+and interrupt settings, while the external backend tracks the progress
+of I/O requests. To restore both parts of the device state together,
+the design extends the frontend to collect the backend's execution
+state during migration and supply it to the destination backend.
+
+Cloud Hypervisor saves the state of each migratable component in a
+\emph{snapshot}, a record of the information the destination needs to
+restore that component. A component's snapshot can in turn contain
+snapshots of the components it manages~\cite{cloud-hypervisor-migration-framework}.
+For example, the device manager stores each device snapshot under the
+corresponding device identifier. Cloud Hypervisor combines the device
+manager's snapshot with those of the CPU and memory managers to form
+the \emph{VM snapshot}.
+
+Within the VM snapshot, the memory manager records the address ranges
+occupied by guest RAM. The VMM makes the contents of these ranges
+available to the destination separately, either by copying the pages or
+by reusing their backing memory~\cite{cloud-hypervisor-memory-code,cloud-hypervisor-migration-code}.
+Either approach gives the destination access to the guest's I/O
+buffers. The contents of a buffer alone, however, do not tell the
+destination whether the backend has finished processing the associated
+request.
+
+As described in Section~\ref{sec:state:cloud-hypervisor-device-migration},
+the existing vfio-user frontend saves the PCI configuration and
+interrupt settings without retrieving the backend's internal state.
+The design therefore extends the device snapshot to include the
+execution state exported by the backend. Storing both parts under the
+same device identifier allows the destination to match the saved
+backend state to the corresponding PCI device.
+
+To capture the backend state, the frontend reuses the VFIO Migration v2
+support that Cloud Hypervisor already provides for kernel VFIO
+devices~\cite{cloud-hypervisor-vfio-migration}. The frontend maps the
+operations expected by this framework to the vfio-user migration
+requests described in Section~\ref{sec:state:vfio-user-migration}.
+When the frontend connects to the backend, it checks whether the
+backend supports \texttt{STOP\_COPY}. For devices with this capability,
+the device manager can use the same pause and snapshot operations
+that it already uses for kernel VFIO devices.
+
+When Cloud Hypervisor pauses the VM, it first stops the virtual CPUs.
+The frontend then requests \texttt{STOP} to suspend I/O processing.
+If the VM resumes on the source, the backend can continue using the
+state it retains in memory. Migration requires a copy of that state
+at the destination. When Cloud Hypervisor takes the VM snapshot, the
+frontend therefore requests \texttt{STOP\_COPY} and saves the exported
+state alongside the PCI and interrupt settings. The source VMM sends
+the snapshot over the existing migration connection.
+
+The destination VMM uses the device identifier to locate the device
+snapshot and passes the saved execution state to the backend. Before
+the backend can resume I/O, it needs access to guest memory. Each
+backend process has its own address space, so the VMM must establish
+new DMA mappings even when both VMMs share the same guest RAM.
+Once the mappings are in place, the VMM resumes the device and
+reapplies the PCI and interrupt settings before restarting the
+virtual CPUs.
+
+When the VM resumes, the contents of the guest buffers must agree
+with the restored device state. Cloud Hypervisor must therefore
+preserve the backend's final DMA writes whether the destination
+receives a copy of guest RAM or reuses the original pages.
+
+\subsection{Full-Copy Migration}
+\label{sec:design:full-copy}
+
+When the destination receives a separate copy of guest RAM, the timing
+of the copy determines whether it includes the backend's final DMA
+writes. If the backend writes to a guest buffer after the source VMM
+has copied it, the destination retains the old contents. To prevent
+this mismatch, the design adopts \emph{full-copy} migration.
+The source VMM begins copying guest RAM only after both the virtual
+CPUs and the backend have stopped modifying it.
+
+A read request may still be in progress when the VMM pauses the
+virtual CPUs. The backend may complete the read and write the data
+to a guest buffer while preparing its state for export. If the VMM
+has already copied the buffer, the restored device state will indicate
+that the read has completed, but the guest will see the old data.
+To keep the two consistent, the source VMM captures the VM snapshot
+before copying guest RAM, as shown in Figure~\ref{fig:design:full-copy}.
+
+\begin{figure}[htbp]
+    \centering
+    \begin{tikzpicture}[
+        x=0.01\linewidth, y=1cm, >=stealth, font=\small\sffamily,
+        participant/.style={draw=black!70, fill=black!5, rounded corners=1.5pt,
+                            font=\small\sffamily\bfseries,
+                            minimum width=0.34\linewidth, minimum height=6.5mm},
+        action/.style={draw=black!65, fill=white, rounded corners=1.5pt,
+                       align=center, minimum width=0.34\linewidth,
+                       minimum height=6mm},
+        transfer/.style={->, thick}]
+        \fill[black!6] (0,-2.92) rectangle (82,-4.10);
+        \node[participant] (src) at (17,0) {Source VMM};
+        \node[participant] (dst) at (65,0) {Destination VMM};
+        \draw[dashed, black!55] (src.south) -- (17,-7.18);
+        \draw[dashed, black!55] (dst.south) -- (65,-7.18);
+        \node[action] (pause) at (17,-0.95) {Pause vCPUs and device};
+        \node[action, minimum height=9.5mm, inner ysep=2.5pt] at (17,-2.10)
+            {Capture VM snapshot\\[-1pt]{\footnotesize (incl.\ device \texttt{STOP\_COPY})}};
+        \draw[transfer] (17,-3.52) --
+            node[above=1.5pt] {Copy all guest RAM}
+            node[below=2pt, font=\footnotesize\sffamily, text=black!75]
+                {Source RAM unchanged (no dirty logging)}
+            (65,-3.52);
+        \draw[transfer] (17,-4.98) --
+            node[above=1.5pt] {Send saved VM snapshot}
+            (65,-4.98);
+        \node[action] at (65,-5.62) {Restore VM state};
+        \node[action] (resume) at (65,-6.54) {Resume device and vCPUs};
+        \draw[dotted, black!35] ([xshift=2pt]pause.east) -- (84.6,-0.95);
+        \draw[dotted, black!35] ([xshift=2pt]resume.east) -- (84.6,-6.54);
+        \draw[black!65] (84.6,-0.95) -- (86.4,-0.95);
+        \draw[black!65] (84.6,-6.54) -- (86.4,-6.54);
+        \draw[<->, black!65] (85.5,-0.95) -- (85.5,-6.54);
+        \node[anchor=west, font=\footnotesize\sffamily, align=left,
+              text=black!80] at (86.8,-3.745) {VM paused\\(downtime)};
+    \end{tikzpicture}
+    \caption[Full-copy migration in Cloud Hypervisor]{Full-copy
+    migration in Cloud Hypervisor. The source captures the VM snapshot
+    before copying guest RAM and sends it afterwards while the VM stays
+    paused.}
+    \label{fig:design:full-copy}
+\end{figure}
+
+Once the snapshot is complete, the source VMM uses the memory transfer
+mechanism of Cloud Hypervisor's \texttt{precopy} mode to copy all guest
+RAM in a single pass. In standard pre-copy migration, the VM continues
+running during the initial copy, so the VMM tracks and retransmits
+pages modified during the transfer. In full-copy migration, the
+virtual CPUs remain paused and the backend remains stopped throughout
+the copy. Guest RAM therefore remains unchanged, eliminating the need
+for CPU and DMA dirty logging or retransmission of dirty pages.
+
+After the RAM transfer completes, the source VMM sends the saved VM
+snapshot so that the destination can restore the VM and device state.
+Guest RAM is copied only after snapshot capture, so the destination's
+memory already reflects the backend's final DMA writes when the device
+and virtual CPUs resume. Full-copy migration thus ensures consistency
+without dirty-page tracking, but copying all guest RAM during the pause
+increases guest downtime.
+
+\subsection{Same-Host Migration with Memory Reuse}
+\label{sec:design:memfds}
+
+Although the full-copy approach in
+Section~\ref{sec:design:full-copy} transfers all guest RAM pages to
+the destination, this copy is unnecessary when both VMMs run on the same
+host. In this case, both VMM processes share the host kernel and can map
+the same underlying memory objects instead of maintaining separate
+copies of guest RAM. As introduced in
+Section~\ref{sec:state:cloud-hypervisor-vm-migration}, Cloud Hypervisor
+supports this reuse through its \texttt{memfds} mode over a UNIX domain
+socket when all guest memory regions use shared memory or hugepage
+backing~\cite{cloud-hypervisor-live-migration}. Since Cloud Hypervisor
+already requires shareable memory backing for VMs with vfio-user devices
+so that the backend can map guest RAM directly, \texttt{memfds} applies
+without changing the VM's memory configuration.
+Figure~\ref{fig:design:memory-transfer} contrasts this memory-reuse
+strategy with full memory copying.
+
+\begin{figure}[htbp]
+    \centering
+    \begin{tikzpicture}[
+        x=0.01\linewidth, y=1cm, >=stealth, font=\small\sffamily,
+        block/.style={draw=black!70, fill=white, rounded corners=1.5pt,
+                      align=center, minimum width=0.15\linewidth,
+                      minimum height=11mm},
+        ram/.style={block, fill=black!5},
+        transfer/.style={->, thick},
+        state/.style={->, dashed, semithick, black!75}]
+        % Left panel: Full memory copy
+        \node at (22.5,1.52) {\textbf{(a) Full memory copy}};
+        \node[block] (lsrc) at (7.5,0) {Source\\VMM};
+        \node[block] (ldst) at (37.5,0) {Destination\\VMM};
+        \node[ram] (lsrc_ram) at (7.5,-1.88) {Source\\guest RAM};
+        \node[ram] (ldst_ram) at (37.5,-1.88) {Destination\\guest RAM};
+        \draw[black!65] (lsrc.south) -- (lsrc_ram.north);
+        \draw[black!65] (ldst.south) -- (ldst_ram.north);
+        \draw[state] ([yshift=-2.5mm]lsrc.east) --
+            node[below=1.5pt, align=center, font=\footnotesize\sffamily]
+                {VM snapshot\\[-2pt]\textcolor{black!65}{during pause}}
+            ([yshift=-2.5mm]ldst.west);
+        \draw[transfer] (lsrc_ram.east) --
+            node[above=1.5pt, font=\footnotesize\sffamily] {Copy}
+            node[below=1.5pt, font=\footnotesize\sffamily, text=black!65] {during pause}
+            (ldst_ram.west);
+
+        % Divider
+        \draw[black!20] (50,1.64) -- (50,-2.43);
+
+        % Right panel: Memory reuse (memfds)
+        \node at (77.5,1.52) {\textbf{(b) Memory reuse} (\texttt{memfds})};
+        \node[block] (rsrc) at (62.5,0) {Source\\VMM};
+        \node[block] (rdst) at (92.5,0) {Destination\\VMM};
+        \node[ram, minimum width=0.45\linewidth] (shared_ram) at (77.5,-1.88)
+            {Shared guest RAM};
+        \draw[black!65] (rsrc.south) -- (rsrc.south |- shared_ram.north);
+        \draw[black!65] (rdst.south) -- (rdst.south |- shared_ram.north);
+        \draw[transfer] ([yshift=2.5mm]rsrc.east) --
+            node[above=1.5pt, align=center, font=\footnotesize\sffamily]
+                {FDs\\[-2pt]\textcolor{black!65}{before pause}}
+            ([yshift=2.5mm]rdst.west);
+        \draw[state] ([yshift=-2.5mm]rsrc.east) --
+            node[below=1.5pt, align=center, font=\footnotesize\sffamily]
+                {VM snapshot\\[-2pt]\textcolor{black!65}{during pause}}
+            ([yshift=-2.5mm]rdst.west);
+    \end{tikzpicture}
+    \caption[Guest memory transfer in Cloud Hypervisor]{Both strategies
+    transfer the VM snapshot (including device state) during the pause.
+    The full-copy approach also transfers all guest RAM during the
+    pause, whereas \texttt{memfds} passes backing file descriptors
+    (FDs) beforehand so both VMMs share the same memory.}
+    \label{fig:design:memory-transfer}
+\end{figure}
+
+In \texttt{memfds} mode, guest memory setup takes place while the VM is
+still running. Over the UNIX domain socket, the source VMM sends each
+region's backing file descriptor together with its memory slot
+identifier, followed by the VM configuration and memory-layout
+metadata~\cite{cloud-hypervisor-migration-code,cloud-hypervisor-memory-code}.
+The destination pairs each descriptor with its slot and maps the shared
+regions into its own address space before the pause begins. Passing a
+file descriptor ahead of time is safe because it references the
+underlying kernel memory object rather than copying its contents at that
+moment. Subsequent CPU and DMA writes at the source update the same
+pages and are automatically visible through the destination's mapping.
+Meanwhile, the destination waits until the final handover before
+restoring state or starting virtual CPUs, leaving the source in
+exclusive control of guest execution.
+
+Sharing these file descriptors gives the destination access to guest
+RAM, including I/O descriptors and data buffers, but it does not
+transfer execution state. A vfio-user backend runs in a separate
+process and maintains private state outside guest RAM, such as device
+registers, queue progress, and the status of ongoing I/O requests.
+Virtual CPU registers, PCI configuration, and interrupt settings
+likewise reside in the VMM rather than in guest memory. As with the
+full-copy approach, Cloud Hypervisor must therefore pause the VM and
+device, export the backend state via \texttt{STOP\_COPY} as part of the
+VM snapshot, and restore the device at the destination while
+establishing new DMA mappings for its backend process.
+
+The destination receives the file descriptors and maps the populated
+shared pages into its address space while the VM is still running,
+giving it complete, up-to-date guest RAM before the pause begins. Cloud
+Hypervisor therefore skips the memory-copy phase
+altogether~\cite{cloud-hypervisor-migration-code}. After pausing the
+virtual CPUs and the vfio-user device, the source captures and sends
+only the VM snapshot without copying pages or tracking dirty memory.
+The destination then restores the VM and resumes execution without
+receiving or writing any guest memory pages during the pause. As a
+result, guest downtime consists mainly of pausing the VM and device,
+capturing and transferring the snapshot, and restoring execution at the
+destination. Moving guest-memory preparation ahead of the pause in this
+way should substantially reduce downtime compared to the full-copy
+approach, particularly for VMs with larger memory allocations.
+
+\subsection{Device and Memory State Consistency}
+\label{sec:design:device-memory-consistency}
+
+While full-copy migration and \texttt{memfds} differ in how they make
+guest RAM available to the destination, both must preserve consistency
+between guest memory and the restored device state. In particular, the
+destination must observe every DMA write reflected in the saved device
+state when the VM resumes. Full-copy migration guarantees this by
+copying guest RAM only after capturing the VM snapshot. With
+\texttt{memfds}, both VMMs map the same pages, so stopping device
+activity at the source before handover ensures that all completed DMA
+writes are visible at the destination. As
+Table~\ref{tab:design:memory-transfer} summarizes, memory reuse
+eliminates the RAM copy while keeping all device migration requirements
+unchanged.
+
+\begin{table}[htbp]
+    \centering
+    \begin{tabular}{@{}lcc@{}}
+        \toprule
+        \textbf{Property} & \textbf{Full memory copy} & \textbf{Memory reuse} (\texttt{memfds}) \\
+        \midrule
+        VM pause                         & Required & Required \\
+        Device \texttt{STOP\_COPY}       & Required & Required \\
+        Device state transfer            & Required & Required \\
+        Guest RAM copy                   & Full     & None     \\
+        CPU dirty logging                & No       & No       \\
+        DMA dirty logging                & No       & No       \\
+        Backend restoration              & Required & Required \\
+        \bottomrule
+    \end{tabular}
+    \caption{Migration requirements for vfio-user devices in Cloud Hypervisor.}
+    \label{tab:design:memory-transfer}
+\end{table}
+
+Although Cloud Hypervisor coordinates the VM lifecycle and memory
+handover, both strategies depend on the same capabilities from the
+external backend. First, the backend must suspend normal device
+execution and quiesce ongoing DMA activity when the VMM requests a
+pause, so that neither guest memory nor device state changes before the
+destination takes over. Second, it must save a complete and consistent
+internal state that agrees with guest memory, allowing the destination
+backend to restore it before resuming operation. Third, the destination backend runs in a separate process with its own
+address space and must therefore re-establish access to guest RAM
+through new DMA mappings, whether guest memory was copied or reused.
+
+For physical USB passthrough, both strategies additionally require the
+destination backend to continue operating the original physical USB
+device on the host. Meeting these conditions is challenging for a
+virtual USB host controller because asynchronous USB transfers may
+already be in flight when the VM pauses, and host-side access to the
+physical device must be transferred between backend instances.
+Section~\ref{sec:design:usb-backend} examines how the controller
+backend quiesces execution, handles outstanding transfers, and saves
+and restores its internal state with the destination's guest memory
+mappings. Section~\ref{sec:design:usb-handover} then addresses how
+access to the physical USB device is handed over to the destination
+backend.
+
+\section{Migration of the USB Controller Backend}
+\label{sec:design:usb-backend}
+\subsection{Migration-Relevant Controller State}
+\subsection{Controller Quiescence}
+\subsection{Handling Outstanding USB Transfers}
+\subsection{State Preservation and Restoration}
+
+\section{Physical USB Device Handover}
+\label{sec:design:usb-handover}
+\subsection{Requirements and Challenges}
+\subsection{Alternative Handover Strategies}
+\subsection{VMM-Mediated Device Handover}
+\subsection{Device Ownership and Failure Handling}
+
+\section{Integrated Migration Workflow}
+
+\section{Design Summary}
 
 \todo{write design}
-
-\cleardoublepage
-
-%%% Local Variables:
-%%% TeX-master: "diplom"
-%%% End:
