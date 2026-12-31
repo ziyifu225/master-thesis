@@ -20,7 +20,207 @@
 % nichts zu suchen, auch nicht im Anhang, sondern gehören auf Rechner,
 % auf denen man sie sich ansehen kann.
 
-\ldots implementation \ldots
+\section{Implementation Overview}
+\label{sec:implementation:overview}
+
+\section{Migration Support in Cloud Hypervisor}
+\label{sec:implementation:cloud-hypervisor}
+
+Realizing the VMM-side migration design from
+Section~\ref{sec:design:cloud-hypervisor} spans two software components:
+Cloud Hypervisor v55.0 and the \texttt{vfio\_user} library from
+\texttt{rust-vmm/vfio} v0.1.8, to which Cloud Hypervisor delegates
+vfio-user communication. Migration support is therefore structured at
+two levels: extending the client library with Migration~v2 operations
+and integrating them into Cloud Hypervisor's vfio-user PCI frontend. The
+section first describes these client and frontend extensions. It then
+examines the sender-side adaptation required for the full-copy baseline
+before explaining how the integrated frontend operates under same-host
+memory reuse with \texttt{memfds}.
+
+\subsection{Extending the vfio-user Client}
+\label{sec:implementation:vfio-user-client}
+
+Cloud Hypervisor communicates with external vfio-user backends through
+the \texttt{vfio\_user} crate from \texttt{rust-vmm/vfio}. Supporting
+the device migration mechanism from
+Section~\ref{sec:design:vfio-user-migration} requires this client
+library to expose the vfio-user Migration~v2 operations, which are
+absent from upstream v0.1.8
+(Section~\ref{sec:state:rust-vfio-user-migration})~\cite{rust-vfio-user-library}.
+Rather than reimplementing the wire protocol from scratch, this work
+integrates the unmerged migration-v2 draft pull request by Makarov
+(PR~\#156)~\cite{makarov2026vfio-migration}, originally based on v0.1.3,
+onto \texttt{vfio\_user} v0.1.8. The PR supplies the underlying protocol layer: the \texttt{DeviceFeature},
+\texttt{MigDataRead}, and \texttt{MigDataWrite} commands, the
+Migration~v2 state and capability constants, matching wire payload
+definitions~\cite{vfio-user-spec,libvfio-user-migration}, server-side
+dispatch hooks, and low-level client primitives for querying
+capabilities, changing device states, and transferring individual
+chunks of migration data.
+
+While the draft PR provides these protocol primitives, its client API
+does not directly match the semantics expected by Cloud Hypervisor's
+VFIO migration layer. First, capability queries in the draft PR return
+an error when a backend does not implement migration, whereas Cloud
+Hypervisor expects capability probing to report unsupported backends as
+non-migratable rather than as a probe failure. Second, because
+vfio-user transfers migration data in size-bounded socket messages, the
+draft PR exposes single-chunk read and write operations. This design fits VMMs such as QEMU that forward device
+state directly onto a migration stream chunk by chunk, whereas Cloud
+Hypervisor embeds each device's state in its VM snapshot and therefore
+expects a complete byte buffer.
+
+To address these two gaps, this work extends the client in two
+ways. First, a capability-probing method verifies \texttt{STOP\_COPY}
+support and translates \texttt{ENOTTY} and \texttt{EINVAL} replies from
+non-migratable backends into the absence of migration support while
+still propagating genuine transport errors. Second, whole-stream read
+and write methods split transfers into chunks bounded by the vfio-user
+protocol's default maximum transfer size (1~MiB). When reading device
+state, the client requests chunks in a loop until the backend returns
+fewer bytes than requested, signaling that the entire state has been
+transferred; when writing, it sends the state buffer in sequential
+1~MiB chunks. Together with the draft PR's state-transition operations,
+these extensions provide the client interface expected by Cloud
+Hypervisor's VFIO Migration~v2 layer, which
+Section~\ref{sec:implementation:vfio-user-migration} integrates into
+the vfio-user frontend.
+
+\subsection{Integration of vfio-user Device Migration}
+\label{sec:implementation:vfio-user-migration}
+
+To integrate the extended \texttt{vfio\_user} client into Cloud
+Hypervisor, the vfio-user frontend (\texttt{VfioUserPciDevice}) builds
+on the VMM's existing VFIO device layer. Both kernel VFIO and
+vfio-user devices share an internal interface for PCI configuration,
+interrupts, and device
+migration~\cite{cloud-hypervisor-vfio-migration,cloud-hypervisor-vfio-user-code}.
+Previously, the frontend implemented only region access and interrupt
+handling on this interface, leaving the migration operations as
+stubs. This work replaces these stubs by forwarding capability probing,
+state transitions, state read and write, and device reset to the
+extended client, translating Cloud Hypervisor's migration states and
+errors across the vfio-user boundary. Doing so allows the frontend to
+reuse Cloud Hypervisor's existing capability check, snapshot state
+embedding, destination state loading, and reset-based error recovery
+directly.
+
+Replacing these stubs alone, however, is not sufficient to control
+backend execution during migration, because the vfio-user frontend
+previously left its pause and resume callbacks empty. This work
+therefore implements both callbacks on the frontend, issuing migration
+state transitions only when the backend advertises \texttt{STOP\_COPY}
+support at initialization so that non-migratable backends remain
+unaffected. On pause, the frontend
+transitions the backend to \texttt{STOP} through the shared
+state-transition helper, which falls back to resetting the device if a
+transition fails. On the destination, Cloud Hypervisor's existing
+device-restoration path first loads the backend state in
+\texttt{RESUMING} and then installs fresh guest-memory DMA mappings via
+\texttt{VFIO\_USER\_DMA\_MAP} along with the device's BARs. Only when
+migration completes does the resume callback transition the backend to
+\texttt{RUNNING}, ensuring that guest-memory mappings are already in
+place before the device becomes active.
+
+Resuming a restored vfio-user device requires an additional ordering step 
+beyond Cloud Hypervisor's kernel VFIO path. During restoration, the shared
+VFIO layer writes the PCI command register and configures the interrupt
+settings while the device is still in \texttt{RESUMING}. A
+vfio-user backend, however, applies its imported device state only upon
+transitioning to \texttt{RUNNING}, which can overwrite those earlier
+settings and leave MMIO access, bus mastering, or interrupt delivery
+disabled. While Cloud Hypervisor's kernel VFIO frontend only
+transitions the device to \texttt{RUNNING} on resume, this work extends
+the vfio-user resume callback to reapply the PCI command register and
+re-enable MSI/MSI-X interrupts immediately after entering
+\texttt{RUNNING}. Since Cloud Hypervisor resumes devices before
+restarting the virtual CPUs, these reapplied settings take effect
+before guest execution continues.
+
+\subsection{Full-Copy Migration}
+\label{sec:implementation:full-copy}
+
+With the vfio-user frontend integrated, Cloud Hypervisor can pause,
+snapshot, and restore a vfio-user device. To realize the full-copy
+baseline from Section~\ref{sec:design:full-copy}, this work adapts Cloud
+Hypervisor's \texttt{precopy} sender behind a compile-time flag. A
+straightforward stop-and-copy adaptation would preserve
+\texttt{precopy}'s default order: pause the VM, copy all guest RAM
+without dirty-page logging, and capture the VM snapshot afterwards.
+Default \texttt{precopy}, however, relies on a post-snapshot dirty-page
+transfer to flush writes caused by device state export; without dirty
+logging, final DMA writes issued during \texttt{STOP\_COPY} would miss
+the RAM copy and leave restored device state inconsistent with guest
+memory.
+
+To avoid this inconsistency while following
+Figure~\ref{fig:design:full-copy}, the adapted sender makes three
+changes. First, it omits dirty-page
+logging and all live copy iterations, pausing the VM immediately.
+Second, the memory-migration routine captures and retains the VM
+snapshot right after pausing, then transmits all guest memory ranges in
+a single pass using the existing multi-connection workers so any
+\texttt{STOP\_COPY} writes are included in the copied RAM. Third, the
+coordinator skips the post-transfer snapshot and follow-up dirty-page
+transfer and sends the saved snapshot directly. Because the destination
+still receives guest memory followed by the snapshot and completion
+command, the receiver requires no modification.
+
+\subsection{Same-Host Migration with Memory Reuse}
+\label{sec:implementation:memfds}
+
+Whereas full-copy migration adapts the \texttt{precopy} sender,
+realizing same-host memory reuse under Cloud Hypervisor's
+\texttt{memfds} mode (Section~\ref{sec:design:memfds}) requires no
+changes to the VMM migration coordinator, memory manager, or DMA-mapping
+layer. Instead, the client extensions and frontend hooks from
+Sections~\ref{sec:implementation:vfio-user-client}
+and~\ref{sec:implementation:vfio-user-migration} suffice directly.
+Specifically, the \texttt{memfds} coordinator already skips memory
+copying and dirty-page tracking, moving directly from pausing the VM to
+snapshot capture and transmission~\cite{cloud-hypervisor-migration-code}.
+The integrated frontend hooks therefore drive the backend through its
+full VFIO Migration~v2 lifecycle without modifying the coordinator.
+
+Guest memory reuse likewise works without special-case handling in the
+vfio-user layer. On the destination, Cloud Hypervisor initializes its
+memory manager directly from the received backing file descriptors
+before restoring devices~\cite{cloud-hypervisor-memory-code}. When the
+vfio-user frontend is instantiated from the snapshot, the existing
+DMA-mapping path automatically forwards those reused file descriptors to
+the destination backend via \texttt{VFIO\_USER\_DMA\_MAP}, allowing the
+backend to map the original physical RAM pages directly. By eliminating
+guest-RAM copying during the pause, \texttt{memfds} serves as the
+primary VMM configuration for the USB backend migration support in
+Section~\ref{sec:implementation:usbvfiod} and the end-to-end prototype
+in Section~\ref{sec:implementation:prototype-integration}.
+
+\section{Migration Support in usbvfiod}
+\label{sec:implementation:usbvfiod}
+\subsection{vfio-user Migration Interface Integration}
+\label{sec:implementation:usbvfiod-interface}
+\subsection{Controller Quiescence}
+\label{sec:implementation:controller-quiescence}
+\subsection{Handling Outstanding USB Transfers}
+\label{sec:implementation:usb-transfers}
+\subsection{State Preservation and Restoration}
+\label{sec:implementation:controller-state}
+
+\section{Physical USB Device Handover}
+\label{sec:implementation:usb-handover}
+\subsection{VMM-Mediated Handover Coordination}
+\label{sec:implementation:handover-coordination}
+\subsection{Device Release and Acquisition}
+\label{sec:implementation:device-release-acquisition}
+\subsection{Device Ownership and Failure Handling}
+\label{sec:implementation:ownership-failure-handling}
+
+\section{End-to-End Prototype Integration}
+\label{sec:implementation:prototype-integration}
+
+\section{Implementation Summary}
+\label{sec:implementation:summary}
 
 \todo{write implementation}
 
